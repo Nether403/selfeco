@@ -10,6 +10,8 @@ import {
   type MaterialId,
   type SlotKind,
 } from "../data/materials";
+import type { BiomeId } from "../world/Biome";
+import { legBaseAngle, locomotionFor } from "./Locomotion";
 import { computeStats, type CreatureStats, type EquippedParts } from "./Stats";
 
 export interface PartInstance {
@@ -29,6 +31,8 @@ export interface AssembledPart {
   size: number;
   durability: number;
   swayPhase: number;
+  /** Extra wobble for worn weapons. */
+  wobble: number;
 }
 
 export interface MorphologyState {
@@ -82,11 +86,13 @@ export function rebuildMorphology(
   state: MorphologyState,
   time: number,
   facing: number,
+  tileBiome: BiomeId = "forest",
 ): MorphologyState {
   const stats = computeStats(equippedFrom(state));
+  const profile = locomotionFor(state, tileBiome);
   const assembled: AssembledPart[] = [];
 
-  // Shell layers as concentric rings
+  // Shell layers as concentric rings — spin/scale from profile
   state.shells.forEach((part, i) => {
     const def = materialDef(part.materialId);
     assembled.push({
@@ -95,49 +101,62 @@ export function rebuildMorphology(
       materialId: part.materialId,
       lx: 0,
       ly: 0,
-      angle: facing + time * 0.2 + i * 0.4,
-      length: 14 + i * 5,
-      size: def.render.size + i * 2,
+      angle: facing + time * profile.shellSpin + i * 0.4,
+      length: (14 + i * 5) * profile.shellScale,
+      size: (def.render.size + i * 2) * profile.shellScale,
       durability: part.durability,
       swayPhase: i * 1.7,
+      wobble: 0,
     });
   });
 
-  // Legs radiate around body
+  // Legs — layout + gait from profile; worn legs shorten
   const legCount = Math.max(1, state.legs.length);
   state.legs.forEach((part, i) => {
     const def = materialDef(part.materialId);
-    const baseAngle = facing + (i / legCount) * Math.PI * 2 + Math.PI / 2;
-    const stride = Math.sin(time * 8 + i * 1.3) * 0.35;
+    const baseAngle = legBaseAngle(profile.legLayout, i, legCount, facing);
+    const wearAmp = 0.4 + part.durability * 0.6;
+    const stride =
+      Math.sin(time * profile.strideFreq + i * 1.3) * profile.strideAmp * wearAmp;
+    // Rigid industrial: almost no sine, slight square step
+    const strideAngle =
+      profile.legLayout === "rigid"
+        ? Math.sign(Math.sin(time * profile.strideFreq + i)) * profile.strideAmp * 0.5 * wearAmp
+        : stride;
+    const wearLen = 0.55 + part.durability * 0.45;
+    const stance = profile.stanceRadius;
     assembled.push({
       slot: "leg",
       index: i,
       materialId: part.materialId,
-      lx: Math.cos(baseAngle) * 6,
-      ly: Math.sin(baseAngle) * 6,
-      angle: baseAngle + stride,
-      length: 16 + def.render.size * 0.6,
+      lx: Math.cos(baseAngle) * stance * 0.7,
+      ly: Math.sin(baseAngle) * stance * 0.7,
+      angle: baseAngle + strideAngle,
+      length: (16 + def.render.size * 0.6) * profile.legLengthScale * wearLen,
       size: def.render.size,
       durability: part.durability,
       swayPhase: i,
+      wobble: 0,
     });
   });
 
-  // Weapons forward-biased
+  // Weapons forward-biased; worn weapons wobble
   state.weapons.forEach((part, i) => {
     const def = materialDef(part.materialId);
-    const side = i === 0 ? -0.45 : 0.45;
+    const side = i === 0 ? -profile.weaponSpread : profile.weaponSpread;
+    const wobble = (1 - part.durability) * 0.35 * Math.sin(time * 14 + i);
     assembled.push({
       slot: "weapon",
       index: i,
       materialId: part.materialId,
-      lx: Math.cos(facing) * 10,
-      ly: Math.sin(facing) * 10,
-      angle: facing + side,
+      lx: Math.cos(facing) * profile.weaponBias,
+      ly: Math.sin(facing) * profile.weaponBias,
+      angle: facing + side + wobble,
       length: 14 + def.render.size,
       size: def.render.size,
       durability: part.durability,
       swayPhase: i * 2.1,
+      wobble,
     });
   });
 
@@ -145,18 +164,19 @@ export function rebuildMorphology(
   state.fluff.forEach((part, i) => {
     const def = materialDef(part.materialId);
     const a = facing + Math.PI + (i - (state.fluff.length - 1) / 2) * 0.55;
-    const sway = Math.sin(time * 3 + i) * 0.4;
+    const sway = Math.sin(time * 3 + i) * profile.fluffSway;
     assembled.push({
       slot: "fluff",
       index: i,
       materialId: part.materialId,
-      lx: Math.cos(a) * 8,
-      ly: Math.sin(a) * 8,
+      lx: Math.cos(a) * (profile.stanceRadius * 0.85),
+      ly: Math.sin(a) * (profile.stanceRadius * 0.85),
       angle: a + sway,
       length: 10 + def.render.size * 0.4,
       size: def.render.size,
       durability: part.durability,
       swayPhase: i * 0.9,
+      wobble: 0,
     });
   });
 
@@ -248,8 +268,6 @@ export function degradeParts(state: MorphologyState, amount: number): Morphology
   apply(next.weapons);
   apply(next.fluff);
 
-  // Shed broken parts
-  const shed = (parts: PartInstance[]) => parts.filter((p) => p.durability > 0.02);
   const shedIds: MaterialId[] = [];
   const filterTrack = (parts: PartInstance[]) => {
     const kept: PartInstance[] = [];
@@ -263,7 +281,6 @@ export function degradeParts(state: MorphologyState, amount: number): Morphology
   next.shells = filterTrack(next.shells);
   next.weapons = filterTrack(next.weapons);
   next.fluff = filterTrack(next.fluff);
-  void shed;
   next.stats = computeStats(equippedFrom(next));
   (next as MorphologyState & { _shed?: MaterialId[] })._shed = shedIds;
   return next;
@@ -274,6 +291,12 @@ export function takeShed(state: MorphologyState): MaterialId[] {
   const ids = s._shed ?? [];
   s._shed = [];
   return ids;
+}
+
+/** Average shell durability for combat flake checks. */
+export function avgShellDurability(state: MorphologyState): number {
+  if (state.shells.length === 0) return 1;
+  return state.shells.reduce((s, p) => s + p.durability, 0) / state.shells.length;
 }
 
 function cloneMorph(state: MorphologyState): MorphologyState {

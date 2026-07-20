@@ -1,8 +1,9 @@
 import { BIOME_MATERIALS, type MaterialId } from "../data/materials";
-import { pick, randRange } from "../math/Vec2";
+import { Rng, randomSeed } from "../math/Rng";
+import { createFeedback, type FeedbackBag } from "../fx/Feedback";
 import { BIOME_HALF, WORLD_SIZE, biomeAt, type BiomeId } from "./Biome";
 import { createMaterialEntity, type MaterialEntity } from "./Material";
-import { createCreature, type Creature } from "../creature/Creature";
+import { createCreature, resetCreatureIds, type Creature } from "../creature/Creature";
 
 const RESPAWN_DELAY = 8;
 const MATERIALS_PER_BIOME = 55;
@@ -14,15 +15,25 @@ export interface World {
   materials: MaterialEntity[];
   creatures: Creature[];
   time: number;
+  seed: number;
+  rng: Rng;
+  feedback: FeedbackBag;
 }
 
-export function createWorld(): World {
+export function createWorld(seed?: number): World {
+  const resolved = seed ?? randomSeed();
+  const rng = new Rng(resolved);
+  resetCreatureIds();
+
   const world: World = {
     width: WORLD_SIZE,
     height: WORLD_SIZE,
     materials: [],
     creatures: [],
     time: 0,
+    seed: resolved,
+    rng,
+    feedback: createFeedback(),
   };
 
   const biomes: BiomeId[] = ["forest", "desert", "industrial", "arctic"];
@@ -31,9 +42,9 @@ export function createWorld(): World {
   }
 
   for (let i = 0; i < CREATURE_COUNT; i++) {
-    const x = randRange(80, WORLD_SIZE - 80);
-    const y = randRange(80, WORLD_SIZE - 80);
-    world.creatures.push(createCreature(x, y));
+    const x = world.rng.range(80, WORLD_SIZE - 80);
+    const y = world.rng.range(80, WORLD_SIZE - 80);
+    world.creatures.push(createCreature(x, y, world.rng));
   }
 
   return world;
@@ -61,9 +72,9 @@ function seedBiomeMaterials(world: World, biome: BiomeId, count: number): void {
   const mats = BIOME_MATERIALS[biome];
   const b = biomeBounds(biome);
   for (let i = 0; i < count; i++) {
-    const id = pick(mats);
+    const id = world.rng.pick(mats);
     world.materials.push(
-      createMaterialEntity(id, randRange(b.x0, b.x1), randRange(b.y0, b.y1)),
+      createMaterialEntity(id, world.rng.range(b.x0, b.x1), world.rng.range(b.y0, b.y1)),
     );
   }
 }
@@ -78,8 +89,8 @@ export function dropMaterial(
   world.materials.push(
     createMaterialEntity(
       materialId,
-      x + randRange(-jitter, jitter),
-      y + randRange(-jitter, jitter),
+      x + world.rng.range(-jitter, jitter),
+      y + world.rng.range(-jitter, jitter),
     ),
   );
 }
@@ -102,7 +113,7 @@ export function pickupNearest(
   }
   if (!best) return null;
   best.alive = false;
-  best.respawnAt = world.time + RESPAWN_DELAY + Math.random() * 6;
+  best.respawnAt = world.time + RESPAWN_DELAY + world.rng.range(0, 6);
   return best;
 }
 
@@ -130,12 +141,11 @@ export function findNearestMaterial(
 export function tickWorldMaterials(world: World): void {
   for (const m of world.materials) {
     if (!m.alive && m.respawnAt !== null && world.time >= m.respawnAt) {
-      // Respawn in same biome with possibly different local material
       const biome = biomeAt(m.x, m.y);
-      m.materialId = pick(BIOME_MATERIALS[biome]);
+      m.materialId = world.rng.pick(BIOME_MATERIALS[biome]);
       const b = biomeBounds(biome);
-      m.x = randRange(b.x0, b.x1);
-      m.y = randRange(b.y0, b.y1);
+      m.x = world.rng.range(b.x0, b.x1);
+      m.y = world.rng.range(b.y0, b.y1);
       m.alive = true;
       m.respawnAt = null;
     }

@@ -1,6 +1,7 @@
 import { materialDef } from "../data/materials";
 import type { AssembledPart } from "../creature/Morphology";
 import type { Creature } from "../creature/Creature";
+import type { FeedbackBag } from "../fx/Feedback";
 import { BIOMES, WORLD_SIZE, biomeAt, type BiomeId } from "../world/Biome";
 import type { MaterialEntity } from "../world/Material";
 import type { Camera } from "../input/Controls";
@@ -41,10 +42,10 @@ export class Renderer {
       if (c.hp <= 0) continue;
       this.drawCreature(ctx, c, c.id === hoverId || c.id === possessId, c.id === possessId);
     }
+    this.drawFeedback(ctx, world.feedback);
 
     ctx.restore();
 
-    // Vignette
     const g = ctx.createRadialGradient(
       this.w / 2,
       this.h / 2,
@@ -76,7 +77,6 @@ export class Renderer {
       ctx.fillStyle = grad;
       ctx.fillRect(q.x, q.y, half, half);
 
-      // Soft atmosphere stipple
       ctx.globalAlpha = 0.08;
       ctx.fillStyle = b.particle;
       for (let i = 0; i < 40; i++) {
@@ -89,7 +89,6 @@ export class Renderer {
       ctx.globalAlpha = 1;
     }
 
-    // Boundary seams
     ctx.strokeStyle = "rgba(255,255,255,0.06)";
     ctx.lineWidth = 3;
     ctx.beginPath();
@@ -107,7 +106,17 @@ export class Renderer {
       ctx.save();
       ctx.translate(m.x, m.y);
       ctx.globalAlpha = 0.9;
-      this.drawShape(ctx, def.render.shape, def.render.color, def.render.accent, def.render.size * 0.7, 0, def.render.size);
+      this.drawShape(
+        ctx,
+        def.render.shape,
+        def.render.color,
+        def.render.accent,
+        def.render.size * 0.7,
+        0,
+        def.render.size,
+        m.materialId,
+        1,
+      );
       ctx.restore();
     }
   }
@@ -129,7 +138,14 @@ export class Renderer {
       ctx.stroke();
     }
 
-    // Assembled parts first (shell under, then legs, weapons, fluff)
+    if (c.shedFlash > 0) {
+      ctx.beginPath();
+      ctx.arc(0, 0, 22 + (0.25 - c.shedFlash) * 40, 0, Math.PI * 2);
+      ctx.strokeStyle = `rgba(232,192,144,${c.shedFlash * 2})`;
+      ctx.lineWidth = 2;
+      ctx.stroke();
+    }
+
     const order = ["shell", "leg", "weapon", "fluff"] as const;
     for (const slot of order) {
       for (const part of c.morph.assembled) {
@@ -138,9 +154,8 @@ export class Renderer {
       }
     }
 
-    // Living core — not a character model, just a nucleus the parts attach to
     const pulse = 1 + Math.sin(c.age * 4) * 0.06;
-    const coreR = 7 * pulse;
+    const coreR = c.coreRadius * pulse;
     const biome = biomeAt(c.x, c.y);
     ctx.beginPath();
     ctx.arc(0, 0, coreR, 0, Math.PI * 2);
@@ -150,7 +165,6 @@ export class Renderer {
     ctx.lineWidth = 1.5;
     ctx.stroke();
 
-    // Facing tick
     ctx.beginPath();
     ctx.moveTo(Math.cos(c.facing) * 4, Math.sin(c.facing) * 4);
     ctx.lineTo(Math.cos(c.facing) * 12, Math.sin(c.facing) * 12);
@@ -176,7 +190,6 @@ export class Renderer {
       ctx.globalAlpha = Math.min(1, alpha + 0.3);
     }
 
-    // Shell pulse on damage
     const sizeBoost = part.slot === "shell" && hitFlash > 0 ? 1.15 : 1;
     this.drawShape(
       ctx,
@@ -186,8 +199,54 @@ export class Renderer {
       part.size * sizeBoost,
       part.length,
       part.size,
+      part.materialId,
+      part.durability,
     );
+
+    // Crack lines on worn shells
+    if (part.slot === "shell" && part.durability < 0.45) {
+      const r = (part.length || part.size) * 0.5;
+      ctx.globalAlpha = 0.55 + (0.45 - part.durability);
+      ctx.strokeStyle = "rgba(20,24,28,0.75)";
+      ctx.lineWidth = 1.2;
+      ctx.beginPath();
+      ctx.moveTo(-r * 0.5, -r * 0.2);
+      ctx.lineTo(r * 0.35, r * 0.4);
+      ctx.moveTo(r * 0.1, -r * 0.45);
+      ctx.lineTo(-r * 0.2, r * 0.35);
+      if (part.durability < 0.25) {
+        ctx.moveTo(-r * 0.4, r * 0.1);
+        ctx.lineTo(r * 0.45, -r * 0.15);
+      }
+      ctx.stroke();
+    }
+
     ctx.restore();
+  }
+
+  private drawFeedback(ctx: CanvasRenderingContext2D, fx: FeedbackBag): void {
+    for (const p of fx.particles) {
+      const a = Math.max(0, p.life / p.maxLife);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = p.color;
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, p.size * a, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    ctx.globalAlpha = 1;
+
+    ctx.font = "600 11px 'DM Sans', sans-serif";
+    ctx.textAlign = "center";
+    for (const t of fx.texts) {
+      const a = Math.max(0, t.life / t.maxLife);
+      ctx.globalAlpha = a;
+      ctx.fillStyle = t.color;
+      ctx.strokeStyle = "rgba(0,0,0,0.55)";
+      ctx.lineWidth = 3;
+      ctx.strokeText(t.text, t.x, t.y);
+      ctx.fillText(t.text, t.x, t.y);
+    }
+    ctx.globalAlpha = 1;
   }
 
   private drawShape(
@@ -198,18 +257,49 @@ export class Renderer {
     size: number,
     length: number,
     baseSize: number,
+    materialId?: string,
+    durability = 1,
   ): void {
     ctx.strokeStyle = color;
     ctx.fillStyle = accent;
 
+    // Material silhouette tweaks: pipe thickness, branch taper
+    const isPipe = materialId === "pipe";
+    const isBranch = materialId === "branch";
+    const isBone = materialId === "bone";
+
     switch (shape) {
       case "line": {
-        ctx.lineWidth = Math.max(2, baseSize * 0.35);
-        ctx.lineCap = "round";
+        let lineW = Math.max(2, baseSize * 0.35);
+        if (isPipe) lineW = Math.max(3.5, baseSize * 0.55);
+        if (isBranch) lineW = Math.max(1.8, baseSize * 0.28);
+        if (isBone) lineW = Math.max(2.2, baseSize * 0.32);
+        ctx.lineWidth = lineW * (0.7 + durability * 0.3);
+        ctx.lineCap = isPipe ? "butt" : "round";
         ctx.beginPath();
         ctx.moveTo(0, 0);
-        ctx.lineTo(length || size * 1.6, 0);
-        ctx.stroke();
+        const len = length || size * 1.6;
+        if (isBranch) {
+          // Organic taper via second stroke
+          ctx.lineTo(len, 0);
+          ctx.stroke();
+          ctx.lineWidth = lineW * 0.45;
+          ctx.beginPath();
+          ctx.moveTo(len * 0.55, 0);
+          ctx.lineTo(len, -lineW * 0.8);
+          ctx.stroke();
+        } else {
+          ctx.lineTo(len, 0);
+          ctx.stroke();
+          if (isPipe) {
+            ctx.strokeStyle = accent;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(2, -lineW * 0.25);
+            ctx.lineTo(len - 2, -lineW * 0.25);
+            ctx.stroke();
+          }
+        }
         break;
       }
       case "soft": {

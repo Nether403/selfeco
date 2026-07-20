@@ -1,6 +1,6 @@
 import type { MaterialId, SlotKind } from "../data/materials";
-import { pick, randRange } from "../math/Vec2";
 import { BIOME_MATERIALS } from "../data/materials";
+import type { Rng } from "../math/Rng";
 import { biomeAt } from "../world/Biome";
 import {
   allMaterialIds,
@@ -13,9 +13,15 @@ import {
   takeShed,
   type MorphologyState,
 } from "./Morphology";
+import { nicheForBiome, resolveNiche, type NicheId } from "./Niche";
+import { locomotionFor } from "./Locomotion";
 import { stabilityFactor, stumbleChance } from "./Stats";
 
 let nextCreatureId = 1;
+
+export function resetCreatureIds(): void {
+  nextCreatureId = 1;
+}
 
 export type AiMode = "forage" | "migrate" | "flee" | "fight" | "idle";
 
@@ -32,6 +38,7 @@ export interface Creature {
   maxHp: number;
   morph: MorphologyState;
   ai: AiMode;
+  niche: NicheId;
   targetX: number;
   targetY: number;
   targetCreatureId: number | null;
@@ -40,19 +47,23 @@ export interface Creature {
   possessed: boolean;
   preferredSlot: SlotKind;
   hitFlash: number;
+  shedFlash: number;
+  /** Skirmish fight timer. */
+  skirmishTimer: number;
+  /** Core radius from locomotion profile (for render). */
+  coreRadius: number;
 }
 
-export function createCreature(x: number, y: number): Creature {
+export function createCreature(x: number, y: number, rng: Rng): Creature {
   const biome = biomeAt(x, y);
   const mats = BIOME_MATERIALS[biome];
   let morph = emptyMorphology();
 
-  // Starter scraps from local biome
   const starters = [
-    pick(mats),
-    pick(mats),
-    pick(mats),
-    Math.random() > 0.4 ? pick(mats) : null,
+    rng.pick(mats),
+    rng.pick(mats),
+    rng.pick(mats),
+    rng.chance(0.6) ? rng.pick(mats) : null,
   ].filter(Boolean) as MaterialId[];
 
   for (const id of starters) {
@@ -61,6 +72,8 @@ export function createCreature(x: number, y: number): Creature {
 
   const maxEnergy = 100;
   const maxHp = 80 + morph.stats.defence * 10;
+  const niche = nicheForBiome(biome);
+  const profile = locomotionFor(morph, biome);
 
   return {
     id: nextCreatureId++,
@@ -68,13 +81,14 @@ export function createCreature(x: number, y: number): Creature {
     y,
     vx: 0,
     vy: 0,
-    facing: randRange(0, Math.PI * 2),
-    energy: maxEnergy * randRange(0.55, 1),
+    facing: rng.range(0, Math.PI * 2),
+    energy: maxEnergy * rng.range(0.55, 1),
     maxEnergy,
     hp: maxHp,
     maxHp,
     morph,
     ai: "forage",
+    niche,
     targetX: x,
     targetY: y,
     targetCreatureId: null,
@@ -83,11 +97,17 @@ export function createCreature(x: number, y: number): Creature {
     possessed: false,
     preferredSlot: "leg",
     hitFlash: 0,
+    shedFlash: 0,
+    skirmishTimer: 0,
+    coreRadius: profile.coreRadius,
   };
 }
 
 export function tickCreatureVisual(c: Creature, time: number): void {
-  c.morph = rebuildMorphology(c.morph, time, c.facing);
+  const tile = biomeAt(c.x, c.y);
+  c.morph = rebuildMorphology(c.morph, time, c.facing, tile);
+  c.niche = resolveNiche(c.morph, tile, c.niche);
+  c.coreRadius = locomotionFor(c.morph, tile).coreRadius;
 }
 
 export function applyMovement(
@@ -95,6 +115,7 @@ export function applyMovement(
   intentX: number,
   intentY: number,
   dt: number,
+  rng?: Rng,
 ): void {
   const stats = c.morph.stats;
   const factor = stabilityFactor(stats.stability);
@@ -109,16 +130,18 @@ export function applyMovement(
   }
 
   // Stumble
-  if (len > 0.001 && Math.random() < stumbleChance(stats.stability) * dt * 3) {
-    ix += randRange(-0.8, 0.8);
-    iy += randRange(-0.8, 0.8);
+  const stumbleRoll = rng ? rng.next() : Math.random();
+  if (len > 0.001 && stumbleRoll < stumbleChance(stats.stability) * dt * 3) {
+    const jx = rng ? rng.range(-0.8, 0.8) : (Math.random() - 0.5) * 1.6;
+    const jy = rng ? rng.range(-0.8, 0.8) : (Math.random() - 0.5) * 1.6;
+    ix += jx;
+    iy += jy;
   }
 
   const accel = 220 * factor;
   c.vx += ix * accel * dt;
   c.vy += iy * accel * dt;
 
-  // Drag
   const drag = 1 - Math.min(0.98, 4.5 * dt);
   c.vx *= drag;
   c.vy *= drag;
@@ -147,23 +170,24 @@ export function equipMaterial(
   c: Creature,
   materialId: MaterialId,
   forcedSlot?: SlotKind,
-): MaterialId | null {
+): { dropped: MaterialId | null; slot: SlotKind; before: typeof c.morph.stats; after: typeof c.morph.stats } {
+  const before = { ...c.morph.stats };
   const result = autoEquip(c.morph, materialId, forcedSlot ?? c.preferredSlot);
   c.morph = result.state;
   c.maxHp = 80 + c.morph.stats.defence * 10;
   c.hp = Math.min(c.hp, c.maxHp);
-  return result.dropped;
+  return { dropped: result.dropped, slot: result.slot, before, after: { ...c.morph.stats } };
 }
 
-export function manualDrop(c: Creature, slot?: SlotKind): MaterialId | null {
+export function manualDrop(c: Creature, slot?: SlotKind): { dropped: MaterialId | null; slot: SlotKind | null } {
   if (slot) {
     const r = dropPart(c.morph, slot);
     c.morph = r.state;
-    return r.dropped;
+    return { dropped: r.dropped, slot };
   }
   const r = dropWorstPart(c.morph);
   c.morph = r.state;
-  return r.dropped;
+  return { dropped: r.dropped, slot: r.slot };
 }
 
 export function scatterAllParts(c: Creature): MaterialId[] {
