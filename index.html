@@ -1,0 +1,331 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Selfeco — Procedural Material Ecosystem</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,600;0,9..40,700;1,9..40,400&family=Syne:wght@600;700;800&display=swap"
+      rel="stylesheet"
+    />
+    <style>
+      :root {
+        --bg: #0f1410;
+        --panel: rgba(12, 18, 14, 0.82);
+        --ink: #e8f0e6;
+        --muted: #9aab9a;
+        --accent: #c4a35a;
+        --line: rgba(232, 240, 230, 0.14);
+      }
+
+      * {
+        box-sizing: border-box;
+      }
+
+      html,
+      body {
+        margin: 0;
+        width: 100%;
+        height: 100%;
+        overflow: hidden;
+        background: var(--bg);
+        color: var(--ink);
+        font-family: "DM Sans", sans-serif;
+      }
+
+      #app {
+        position: relative;
+        width: 100%;
+        height: 100%;
+      }
+
+      canvas#game {
+        display: block;
+        width: 100%;
+        height: 100%;
+        cursor: grab;
+      }
+
+      canvas#game.possessing {
+        cursor: crosshair;
+      }
+
+      canvas#game.dragging {
+        cursor: grabbing;
+      }
+
+      #hud {
+        position: absolute;
+        inset: 0;
+        pointer-events: none;
+        padding: 1rem 1.25rem;
+        display: grid;
+        grid-template-columns: 1fr auto;
+        grid-template-rows: auto 1fr auto;
+        gap: 0.75rem;
+      }
+
+      .panel {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        backdrop-filter: blur(10px);
+        padding: 0.85rem 1rem;
+        max-width: 22rem;
+      }
+
+      .brand {
+        font-family: "Syne", sans-serif;
+        font-weight: 800;
+        font-size: 1.55rem;
+        letter-spacing: -0.03em;
+        line-height: 1;
+        margin: 0 0 0.35rem;
+      }
+
+      .tagline {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.85rem;
+        line-height: 1.35;
+      }
+
+      .mode {
+        justify-self: end;
+        align-self: start;
+        text-align: right;
+      }
+
+      .mode-badge {
+        display: inline-block;
+        font-family: "Syne", sans-serif;
+        font-weight: 700;
+        font-size: 0.75rem;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: var(--bg);
+        background: var(--accent);
+        padding: 0.35rem 0.55rem;
+        margin-bottom: 0.4rem;
+      }
+
+      .mode p {
+        margin: 0;
+        color: var(--muted);
+        font-size: 0.78rem;
+        line-height: 1.4;
+      }
+
+      .stats {
+        align-self: end;
+        grid-column: 1;
+      }
+
+      .stats h2 {
+        font-family: "Syne", sans-serif;
+        font-size: 0.95rem;
+        margin: 0 0 0.5rem;
+      }
+
+      .stat-grid {
+        display: grid;
+        grid-template-columns: auto 1fr;
+        gap: 0.25rem 0.75rem;
+        font-size: 0.82rem;
+      }
+
+      .stat-grid dt {
+        color: var(--muted);
+      }
+
+      .stat-grid dd {
+        margin: 0;
+        font-variant-numeric: tabular-nums;
+      }
+
+      .legend {
+        align-self: end;
+        justify-self: end;
+        grid-column: 2;
+        font-size: 0.75rem;
+        color: var(--muted);
+        line-height: 1.45;
+        max-width: 16rem;
+      }
+
+      .legend strong {
+        color: var(--ink);
+        font-weight: 600;
+      }
+
+      .bar {
+        height: 6px;
+        background: rgba(232, 240, 230, 0.12);
+        margin-top: 0.2rem;
+        overflow: hidden;
+      }
+
+      .bar > span {
+        display: block;
+        height: 100%;
+        background: var(--accent);
+      }
+
+      .hidden {
+        display: none !important;
+      }
+
+      .seed-row,
+      .tool-row {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.4rem;
+        margin-top: 0.55rem;
+        font-size: 0.78rem;
+        color: var(--muted);
+      }
+
+      .seed-row strong {
+        color: var(--ink);
+        font-variant-numeric: tabular-nums;
+      }
+
+      button.hud-btn {
+        pointer-events: auto;
+        cursor: pointer;
+        border: 1px solid var(--line);
+        background: rgba(232, 240, 230, 0.08);
+        color: var(--ink);
+        font-family: "DM Sans", sans-serif;
+        font-size: 0.72rem;
+        padding: 0.28rem 0.5rem;
+      }
+
+      button.hud-btn:hover {
+        background: rgba(196, 163, 90, 0.25);
+      }
+
+      #survive-timer {
+        font-family: "Syne", sans-serif;
+        font-weight: 700;
+        font-size: 0.95rem;
+        color: var(--accent);
+        margin-top: 0.5rem;
+      }
+
+      #session-overlay {
+        position: absolute;
+        inset: 0;
+        display: grid;
+        place-items: center;
+        background: rgba(8, 12, 10, 0.72);
+        pointer-events: auto;
+        z-index: 5;
+      }
+
+      #session-overlay .overlay-card {
+        background: var(--panel);
+        border: 1px solid var(--line);
+        padding: 1.4rem 1.6rem;
+        max-width: 22rem;
+        text-align: center;
+      }
+
+      #session-overlay h2 {
+        font-family: "Syne", sans-serif;
+        margin: 0 0 0.5rem;
+      }
+
+      #session-overlay p {
+        margin: 0 0 1rem;
+        color: var(--muted);
+        font-size: 0.9rem;
+        line-height: 1.4;
+      }
+
+      #session-overlay .tool-row {
+        justify-content: center;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="app">
+      <canvas id="game"></canvas>
+      <div id="hud">
+        <div class="panel">
+          <h1 class="brand">Selfeco</h1>
+          <p class="tagline">
+            Bodies are borrowed from the land — assemble, shed, and survive.
+          </p>
+          <div class="seed-row">
+            Seed <strong id="seed-value">—</strong>
+            <button type="button" class="hud-btn" id="copy-seed-btn">Copy world seed</button>
+            <span id="seed-status"></span>
+          </div>
+          <div class="tool-row">
+            <button type="button" class="hud-btn" id="mute-btn">Mute</button>
+          </div>
+        </div>
+        <div class="panel mode">
+          <div class="mode-badge" id="mode-badge">Observe</div>
+          <p id="mode-help">
+            Drag to pan · scroll to zoom · click a creature to possess
+          </p>
+          <p id="biome-label" style="margin-top: 0.45rem; color: var(--ink)">
+            Biome: —
+          </p>
+          <div id="survive-timer" class="hidden">Survive 3:00</div>
+        </div>
+        <div class="panel stats hidden" id="stats-panel">
+          <h2 id="stats-title">Creature</h2>
+          <div class="stat-grid">
+            <dt>Speed</dt>
+            <dd id="stat-speed">—</dd>
+            <dt>Stability</dt>
+            <dd id="stat-stability">—</dd>
+            <dt>Defence</dt>
+            <dd id="stat-defence">—</dd>
+            <dt>Energy cost</dt>
+            <dd id="stat-energy-cost">—</dd>
+            <dt>Attack</dt>
+            <dd id="stat-attack">—</dd>
+            <dt>Parts</dt>
+            <dd id="stat-parts">—</dd>
+          </div>
+          <div style="margin-top: 0.65rem">
+            <div style="display: flex; justify-content: space-between; font-size: 0.78rem">
+              <span>Energy</span><span id="stat-energy-text">—</span>
+            </div>
+            <div class="bar"><span id="stat-energy-bar" style="width: 0%"></span></div>
+          </div>
+          <div style="margin-top: 0.45rem">
+            <div style="display: flex; justify-content: space-between; font-size: 0.78rem">
+              <span>HP</span><span id="stat-hp-text">—</span>
+            </div>
+            <div class="bar"><span id="stat-hp-bar" style="width: 0%; background: #7fbf8a"></span></div>
+          </div>
+        </div>
+        <div class="panel legend">
+          <strong>Trade-offs</strong><br />
+          +1 leg: speed ×1.15, stability ×0.90<br />
+          +1 shell: defence ×1.25, energy ×1.20<br />
+          Goal: survive 3 min possessed<br />
+          Possess: WASD · E gather · 1–4 slot · Q drop · Esc release
+        </div>
+      </div>
+      <div id="session-overlay" class="hidden">
+        <div class="overlay-card">
+          <h2 id="overlay-title">Session over</h2>
+          <p id="overlay-body">—</p>
+          <div class="tool-row">
+            <button type="button" class="hud-btn" id="restart-same-btn">Restart same seed</button>
+            <button type="button" class="hud-btn" id="restart-new-btn">New seed</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>
